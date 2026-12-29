@@ -12,6 +12,8 @@
   <!-- Firebase SDKs -->
   <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-functions-compat.js"></script>
   
   <script>
     tailwind.config = {
@@ -31,6 +33,19 @@
   </script>
 </head>
 <body class="bg-gray-100 dark:bg-gray-900 text-gray-800 dark:text-gray-100 min-h-screen transition-colors duration-200">
+  <section id="branchLogin" class="fixed inset-0 z-[60] flex items-center justify-center bg-gray-100 p-4 dark:bg-gray-950">
+    <div class="w-full max-w-sm rounded-2xl bg-white p-6 shadow-xl dark:bg-gray-800">
+      <h1 class="mb-2 text-xl font-bold text-salma">دخول الفرع</h1>
+      <label class="mb-1 block text-sm font-bold" for="branchLoginEmail">البريد الإلكتروني</label>
+      <input id="branchLoginEmail" type="email" autocomplete="username" class="mb-3 w-full rounded-lg border p-3 text-black">
+      <label class="mb-1 block text-sm font-bold" for="branchLoginPassword">كلمة المرور</label>
+      <input id="branchLoginPassword" type="password" autocomplete="current-password" class="mb-4 w-full rounded-lg border p-3 text-black">
+      <button onclick="loginBranch()" class="w-full rounded-lg bg-salma p-3 font-bold text-white">تسجيل الدخول</button>
+      <p id="branchLoginMessage" class="mt-3 text-sm text-red-600"></p>
+    </div>
+  </section>
+  <div id="branchAppShell" class="hidden">
+
 
   <!-- First Time Device Frame Selector -->
   <div id="frameModal" class="fixed inset-0 bg-black/70 flex items-center justify-center z-50">
@@ -69,6 +84,7 @@
         <div class="flex items-center gap-2">
           <button onclick="toggleDarkMode()" id="darkModeBtn" class="p-2 bg-salma-dark rounded-lg hover:bg-opacity-80">🌙</button>
           <button onclick="openSettingsModal()" class="p-2 bg-salma-dark rounded-lg hover:bg-opacity-80">⚙️</button>
+          <button onclick="branchLogout()" class="p-2 bg-red-700 rounded-lg" title="تسجيل الخروج">خروج</button>
         </div>
       </div>
     </header>
@@ -123,6 +139,8 @@
         </div>
       </div>
     </main>
+  </div>
+
   </div>
 
   <!-- Password Prompt Modal -->
@@ -203,6 +221,9 @@
 
     firebase.initializeApp(firebaseConfig);
     const db = firebase.firestore();
+    const auth = firebase.auth();
+    const functions = firebase.functions();
+    let currentBranch = null;
 
     // App State
     let config = {
@@ -327,23 +348,23 @@
       }
     }
 
-    function submitPassword() {
-      const val = document.getElementById('pwdInput').value;
-      if (activeAuthTarget === 'mustalam' && val === config.mustalamPwd) {
-        config.locked.mustalam = false;
-      } else if (activeAuthTarget === 'musallam' && val === config.musallamPwd) {
-        config.locked.musallam = false;
-      } else if (activeAuthTarget === 'admin' && val === config.adminPwd) {
+    async function submitPassword() {
+      const val = document.getElementById("pwdInput").value;
+      const pinTypes = {mustalam:"recipient",musallam:"disburser",admin:"settings"};
+      try {
+        await functions.httpsCallable("verifyBranchPin")({type:pinTypes[activeAuthTarget],pin:val});
+        if (activeAuthTarget === "admin") {
+          closePwdModal();
+          showAdminSettings();
+          return;
+        }
+        config.locked[activeAuthTarget] = false;
+        updateLockUI(activeAuthTarget);
         closePwdModal();
-        showAdminSettings();
-        return;
-      } else {
-        alert('كلمة المرور غير صحيحة!');
-        return;
+        renderTable();
+      } catch (error) {
+        alert(error.message || "الرقم غير صحيح.");
       }
-      updateLockUI(activeAuthTarget);
-      closePwdModal();
-      renderTable();
     }
 
     function updateLockUI(column) {
@@ -445,17 +466,28 @@
       }
     }
 
-    function saveSettings() {
-      config.branchName = document.getElementById('settingBranchName').value || config.branchName;
-      config.branchPhone = document.getElementById('settingBranchPhone').value || config.branchPhone;
-      
-      if (document.getElementById('pwdAdmin').value) config.adminPwd = document.getElementById('pwdAdmin').value;
-      if (document.getElementById('pwdMustalam').value) config.mustalamPwd = document.getElementById('pwdMustalam').value;
-      if (document.getElementById('pwdMusallam').value) config.musallamPwd = document.getElementById('pwdMusallam').value;
-
-      document.getElementById('headerBranchInfo').innerText = `فرع: ${config.branchName} | هاتف: ${config.branchPhone}`;
-      closeSettingsModal();
-      alert('تم حفظ الإعدادات بنجاح!');
+    async function saveSettings() {
+      const branchName = document.getElementById("settingBranchName").value.trim() || config.branchName;
+      const branchPhone = document.getElementById("settingBranchPhone").value.trim() || config.branchPhone;
+      try {
+        await functions.httpsCallable("branchSettings")({
+          action:"update_profile", branch_name:branchName, manager_phone:branchPhone
+        });
+        const pins=[
+          ["pwdAdmin","settings"],["pwdMustalam","recipient"],["pwdMusallam","disburser"]
+        ];
+        for (const [inputId,type] of pins) {
+          const pin=document.getElementById(inputId).value;
+          if(pin) await functions.httpsCallable("branchSettings")({action:"change_pin",type,pin});
+        }
+        config.branchName=branchName; config.branchPhone=branchPhone;
+        document.getElementById("headerBranchInfo").innerText = "فرع: " + config.branchName + " | هاتف: " + config.branchPhone;
+        ["pwdAdmin","pwdMustalam","pwdMusallam"].forEach(id=>document.getElementById(id).value="");
+        closeSettingsModal();
+        alert("تم حفظ الإعدادات وتسجيل تغييرات PIN.");
+      } catch(error) {
+        alert("تعذر حفظ الإعدادات: "+error.message);
+      }
     }
 
     function closeSettingsModal() {
@@ -498,6 +530,7 @@
 
         // Save report payload to Firebase Cloud Firestore
         await db.collection("reports").add({
+          branchId: auth.currentUser.uid,
           branchName: config.branchName,
           branchPhone: config.branchPhone,
           date: dateStr,
@@ -522,6 +555,40 @@
         alert('حدث خطأ أثناء حفظ الملف أو الإرسال!');
       }
     }
+
+    async function loginBranch() {
+      const email=document.getElementById("branchLoginEmail").value.trim();
+      const password=document.getElementById("branchLoginPassword").value;
+      document.getElementById("branchLoginMessage").textContent="";
+      try { await auth.signInWithEmailAndPassword(email,password); }
+      catch(error) { document.getElementById("branchLoginMessage").textContent="تعذر تسجيل الدخول: "+error.message; }
+    }
+    async function branchLogout() { await auth.signOut(); }
+    auth.onAuthStateChanged(async user=>{
+      if(!user) {
+        currentBranch=null;
+        document.getElementById("branchAppShell").classList.add("hidden");
+        document.getElementById("branchLogin").classList.remove("hidden");
+        return;
+      }
+      try {
+        const snap=await db.collection("branches").doc(user.uid).get();
+        if(!snap.exists || snap.data().active!==true) {
+          await auth.signOut();
+          document.getElementById("branchLoginMessage").textContent="حساب الفرع غير نشط.";
+          return;
+        }
+        currentBranch=snap.data();
+        config.branchName=currentBranch.branch_name||"";
+        config.branchPhone=currentBranch.manager_phone||"";
+        document.getElementById("headerBranchInfo").innerText="فرع: "+config.branchName+" | هاتف: "+config.branchPhone;
+        document.getElementById("branchLogin").classList.add("hidden");
+        document.getElementById("branchAppShell").classList.remove("hidden");
+      } catch(error) {
+        await auth.signOut();
+        document.getElementById("branchLoginMessage").textContent="تعذر تحميل بيانات الفرع: "+error.message;
+      }
+    });
 
     // Init
     document.getElementById('inventoryDate').value = new Date().toISOString().split('T')[0];
